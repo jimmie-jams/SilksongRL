@@ -1,3 +1,5 @@
+import ctypes
+import sys
 from typing import Optional, Dict, Any, List, Tuple
 
 import gymnasium as gym
@@ -17,8 +19,16 @@ visual_height: Optional[int] = None     # Height of visual observation (0 if vec
 visual_frames: Optional[int] = None     # Latest frames the policy sees (0 if vector-only)
 checkpoint_loaded = False
 
+# Every step stores a 160 KB frame stack. After the first big block is freed, glibc serves blocks
+# that size from its heap and never hands them back, so the server keeps the most it ever queued.
+# Pinning the threshold keeps them mapped separately, returned as soon as they are freed.
+if sys.platform.startswith("linux"):
+    ctypes.CDLL("libc.so.6").mallopt(-3, 128 * 1024)  # M_MMAP_THRESHOLD
+
 # Per game, the frames its last action was chosen from, the latest last
 frame_stacks: Dict[int, np.ndarray] = {}
+# Per game, its last action and what it was chosen from: (obs, action, value, log_prob)
+last_actions: Dict[int, Tuple[Any, np.ndarray, float, float]] = {}
 
 
 class DummyEnv(gym.Env):
@@ -180,8 +190,8 @@ def initialize_model(
             batch_size=512,
             learning_rate=3e-4,
             ent_coef=0.01,
-            clip_range=0.2,
-            n_epochs=10,
+            clip_range=0.1,
+            n_epochs=4,
             gamma=0.99,
             gae_lambda=0.95,
             max_grad_norm=0.5,
@@ -201,7 +211,7 @@ def initialize_model(
     }
 
 
-def _convert_to_obs(state: List[float]) -> Any:
+def _convert_to_obs(state: np.ndarray) -> Any:
     """Convert flat state array to observation format (flat, or dict with the one frame sent).
     Anything after the frame is only there for the game's reward."""
     state_arr = np.array(state, dtype=np.float32)
@@ -210,11 +220,18 @@ def _convert_to_obs(state: List[float]) -> Any:
     frame_end = vector_obs_dim + visual_height * visual_width
     obs = {"visual": state_arr[vector_obs_dim:frame_end].reshape(1, visual_height, visual_width)}  # (C, H, W)
     if obs_type == "hybrid":
-        obs["vector"] = state_arr[:vector_obs_dim]
+        # A copy: a slice would keep the whole state alive with every stored step
+        obs["vector"] = state_arr[:vector_obs_dim].copy()
     return obs
 
 
-def get_action(game_id: int, state: List[float], episode_start: bool = False) -> List[int]:
+def step(game_id: int, state: np.ndarray, episode_start: bool, reward: Optional[float], done: bool,
+         boss_hp: int, episode_seconds: float) -> Optional[List[int]]:
+    """
+    One step of a game. If it sent a reward (training), store the transition its last action led
+    to, then choose its next action from the same pass that gives the value and log-probability
+    to store that one with. Returns None when done: the episode is over, there is nothing to act on.
+    """
     if model is None:
         raise ValueError("Model not initialized")
     if len(state) != obs_dim:
@@ -229,35 +246,23 @@ def get_action(game_id: int, state: List[float], episode_start: bool = False) ->
         else:
             stack = np.concatenate([stack[1:], obs["visual"]])
         frame_stacks[game_id] = obs["visual"] = stack
-    action, _ = model.predict(obs, deterministic=False)
+
+    # None if the server restarted since the last action
+    previous = last_actions.pop(game_id, None)
+    if reward is not None and previous is not None:
+        model.store_transition(game_id, *previous, reward, obs, done, boss_hp, episode_seconds)
+    if done:
+        return None
+
+    action, value, log_prob = model.act(obs)
+    last_actions[game_id] = (obs, action, value, log_prob)
     return action.tolist()
-
-
-def store_transition(game_id: int, state: List[float], action: List[int], reward: float, next_state: List[float], done: bool,
-                     boss_hp: int, episode_seconds: float) -> None:
-    if model is None:
-        raise ValueError("Model not initialized")
-    if len(state) != obs_dim or len(next_state) != obs_dim:
-        raise ValueError("Observation size mismatch")
-    if len(action) != len(action_shape):
-        raise ValueError(f"Action size mismatch: expected {len(action_shape)}, got {len(action)}")
-
-    obs = _convert_to_obs(state)
-    next_obs = _convert_to_obs(next_state)
-    if isinstance(obs, dict):
-        # state is what the game's last action was chosen from, so get_action stacked it already.
-        # None if the server restarted since.
-        stack = frame_stacks.get(game_id)
-        if stack is None:
-            stack = np.repeat(obs["visual"], visual_frames, axis=0)
-        obs["visual"] = stack
-        next_obs["visual"] = np.concatenate([stack[1:], next_obs["visual"]])
-    model.store_transition(game_id, obs, action, reward, next_obs, done, boss_hp, episode_seconds)
 
 
 def remove_game(game_id: int) -> None:
     """A game disconnected: forget its unfinished steps."""
     frame_stacks.pop(game_id, None)
+    last_actions.pop(game_id, None)
     if model is not None:
         model.remove_game(game_id)
 

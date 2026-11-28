@@ -57,7 +57,6 @@ namespace SilksongRL
         private EncounterSaveState encounterSaveState;
 
         private float[] previousObservations;
-        private Action previousAction;
         private bool hasPreviousStep = false;
         private bool pendingDoneTransition = false; // Set when episode ends, cleared after storing final transition
         private int whoDied = -1; // 0: Hornet, 1: Boss (same use as above ^^^)
@@ -473,52 +472,44 @@ namespace SilksongRL
                 
                 float[] currentObservations = currentEncounter.ExtractObservationArray(Hero, Boss);
 
-                // Store transition from previous step (training mode only)
-                if (!isInEval && hasPreviousStep && previousObservations != null)
-                {
-                    float reward = currentEncounter.CalculateReward(previousObservations, currentObservations, whoDied);
-                    bool done = pendingDoneTransition;
-                    int bossHp = episodeEndBossHp;
-                    float episodeSeconds = episodeEndSeconds;
-
-                    // Run socket call off the main thread
-                    await Task.Run(async () =>
-                    {
-                        if (await client.StoreTransitionAsync(previousObservations, previousAction, reward, currentObservations, done, bossHp, episodeSeconds).ConfigureAwait(false))
-                            transitionsSent++;
-                    }).ConfigureAwait(false);
-                    
-                    // If this was a terminal transition, clear previous step data and don't get new action
-                    if (done)
-                    {
-                        StaticLogger.LogInfo($"[RL] Stored final transition with done=true");
-                        previousObservations = null;
-                        previousAction = null;
-                        hasPreviousStep = false;
-                        pendingDoneTransition = false;
-                        whoDied = -1;
-                        return; // Don't get new action, we're in reset
-                    }
-                }
-
-                // Get action from the RL agent. Its first this episode tells the server to start a
-                // new frame stack.
+                // In training, this step also ends the transition the last action led to, and
+                // the server stores it
+                bool hasReward = !isInEval && hasPreviousStep && previousObservations != null;
+                float reward = hasReward
+                    ? currentEncounter.CalculateReward(previousObservations, currentObservations, whoDied)
+                    : 0f;
+                bool done = hasReward && pendingDoneTransition;
+                // The first step this episode tells the server to start a new frame stack
                 bool episodeStart = !hasActed;
-                Action action = await Task.Run(async () =>
+                int bossHp = episodeEndBossHp;
+                float episodeSeconds = episodeEndSeconds;
+
+                // Run socket call off the main thread
+                var (ok, action) = await Task.Run(() => client.StepAsync(
+                    currentObservations, episodeStart, hasReward, reward, done, bossHp, episodeSeconds)).ConfigureAwait(false);
+                if (ok && hasReward)
+                    transitionsSent++;
+
+                // If this was a terminal transition, clear previous step data: there is no new action, we're in reset
+                if (done)
                 {
-                    return await client.GetActionAsync(currentObservations, episodeStart).ConfigureAwait(false);
-                }).ConfigureAwait(false);
+                    StaticLogger.LogInfo($"[RL] Stored final transition with done=true");
+                    previousObservations = null;
+                    hasPreviousStep = false;
+                    pendingDoneTransition = false;
+                    whoDied = -1;
+                    return;
+                }
 
                 if (action != null)
                 {
                     currentAction = action;
                     hasActed = true;
 
-                    // Only track previous state during training (needed for storing transitions)
+                    // Only track previous state during training (needed for the next step's reward)
                     if (!isInEval)
                     {
                         previousObservations = currentObservations;
-                        previousAction = action;
                         hasPreviousStep = true;
                     }
                 }
@@ -584,7 +575,6 @@ namespace SilksongRL
             // A fresh run: nothing from a previous one should leak into the first transition.
             episodeManager.PrepareForRun();
             previousObservations = null;
-            previousAction = null;
             hasPreviousStep = false;
             pendingDoneTransition = false;
             whoDied = -1;
@@ -655,7 +645,7 @@ namespace SilksongRL
         private void ResetRL()
         {
             // Clear current action and processing flag
-            // Note: We DON'T clear previousObservations/previousAction/hasPreviousStep here
+            // Note: We DON'T clear previousObservations/hasPreviousStep here
             // because we need to store the final transition with done=true on the first step of the new episode
             currentAction = new Action();
             isProcessingStep = false;

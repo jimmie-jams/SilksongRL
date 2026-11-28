@@ -66,37 +66,37 @@ namespace SilksongRL
             }
         }
 
-        public static Action ArrayToAction(ActionResponse response, ActionSpaceType type)
+        public static Action ArrayToAction(int[] array, ActionSpaceType type)
         {
-            if (response?.action == null)
+            if (array == null)
             {
                 RLManager.StaticLogger?.LogError("[ActionManager] Invalid action response received");
                 return new Action();
             }
 
             int expectedSize = GetActionSpaceShape(type).Length;
-            if (response.action.Length != expectedSize)
+            if (array.Length != expectedSize)
             {
-                RLManager.StaticLogger?.LogError($"[ActionManager] Action array size mismatch. Expected {expectedSize}, got {response.action.Length}");
+                RLManager.StaticLogger?.LogError($"[ActionManager] Action array size mismatch. Expected {expectedSize}, got {array.Length}");
                 return new Action();
             }
 
             var action = new Action
             {
-                move = (MoveDirection)response.action[0],
-                look = (LookDirection)response.action[1],
-                jump = response.action[2] == 1,
-                attack = response.action[3] == 1
+                move = (MoveDirection)array[0],
+                look = (LookDirection)array[1],
+                jump = array[2] == 1,
+                attack = array[3] == 1
             };
 
             if (type == ActionSpaceType.Extended || type == ActionSpaceType.ExtendedBind)
             {
-                action.dash = response.action[4] == 1;
+                action.dash = array[4] == 1;
             }
 
             if (type == ActionSpaceType.ExtendedBind)
             {
-                action.bind = response.action[3] == 2;
+                action.bind = array[3] == 2;
             }
 
             return action;

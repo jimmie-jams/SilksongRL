@@ -7,7 +7,7 @@ import numpy as np
 import torch
 from stable_baselines3 import PPO
 import matplotlib.pyplot as plt
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 
 
 # Checkpoints at multiples of this many attempts are kept, the rest get replaced by the next save
@@ -202,11 +202,20 @@ class CustomPPO(PPO):
                 obs = np.array(obs, dtype=np.float32)
             return torch.as_tensor(obs).float().unsqueeze(0).to(self.device)
 
+    def act(self, obs: Any) -> Tuple[np.ndarray, float, float]:
+        """An action for one observation, with the value and log-probability to store it with."""
+        self.policy.set_training_mode(False)
+        with torch.no_grad():
+            action, value, log_prob = self.policy(self._obs_to_tensor(obs))
+        return action.cpu().numpy()[0], value.item(), log_prob.item()
+
     def store_transition(
         self,
         game_id: int,
-        obs: Any,  # Can be List[float] or Dict[str, np.ndarray]
-        action: List[int],
+        obs: Any,  # np.ndarray or Dict[str, np.ndarray]
+        action: np.ndarray,
+        value: float,
+        log_prob: float,
         reward: float,
         next_obs: Any,
         done: bool,
@@ -215,15 +224,9 @@ class CustomPPO(PPO):
     ) -> None:
         """
         Store one of a game's transitions, and train once there are enough (_train_while_ready).
-        boss_hp and episode_seconds describe how the episode went, and are only read when done.
+        action, value and log_prob are what act() gave for obs. boss_hp and episode_seconds
+        describe how the episode went, and are only read when done.
         """
-        # Convert to numpy if flat list
-        if isinstance(obs, list):
-            obs = np.array(obs, dtype=np.float32)
-        if isinstance(next_obs, list):
-            next_obs = np.array(next_obs, dtype=np.float32)
-        action = np.array(action, dtype=np.int32)
-
         game = self.games.setdefault(game_id, _Game())
         game.episode_reward += reward
         game.episode_steps += 1
@@ -240,17 +243,7 @@ class CustomPPO(PPO):
                 path = self.save_checkpoint()
                 print(f"Checkpoint saved after {self.episodes_completed} episodes: {path}")
 
-        obs_t = self._obs_to_tensor(obs)
-        action_t = torch.as_tensor(action).unsqueeze(0).to(self.device)
-
-        with torch.no_grad():
-            dist = self.policy.get_distribution(obs_t)
-            value = self.policy.predict_values(obs_t)
-            log_prob = dist.log_prob(action_t)
-            if log_prob.dim() > 1:
-                log_prob = log_prob.sum(-1)
-
-        game.steps.append(_Step(obs, action, reward, game.last_done, value.item(), log_prob.item()))
+        game.steps.append(_Step(obs, action, reward, game.last_done, value, log_prob))
         game.last_done = done
         game.next_obs = next_obs
 
@@ -302,6 +295,11 @@ class CustomPPO(PPO):
             n_envs=len(games),
             **self.rollout_buffer_kwargs,
         )
+        if isinstance(buffer.observations, dict):
+            # Lay each game's observations out one after another. SB3 flattens the buffer that way
+            # before training, which is then a view rather than a copy of every frame.
+            buffer.observations = {key: np.zeros((obs.shape[1], obs.shape[0]) + obs.shape[2:], obs.dtype).swapaxes(0, 1)
+                                   for key, obs in buffer.observations.items()}
         for t in range(n):
             row = [game.steps[t] for game in games]
             buffer.add(
@@ -312,6 +310,9 @@ class CustomPPO(PPO):
                 value=torch.tensor([step.value for step in row]),
                 log_prob=torch.tensor([step.log_prob for step in row]),
             )
+            # In the buffer now, so let go of the step's copy as we go
+            for game in games:
+                game.steps[t] = None
         buffer.compute_returns_and_advantage(
             last_values=torch.tensor(last_values), dones=np.array(dones, dtype=np.float32)
         )
@@ -321,6 +322,8 @@ class CustomPPO(PPO):
         print(f"[CustomPPO] Training on {len(games)} game(s) x {n} steps")
         self.rollout_buffer = buffer
         self.train()
+        # Not needed until the next update, which builds its own
+        self.rollout_buffer = None
         self.times_trained += 1
         self._log_update()
 

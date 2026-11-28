@@ -6,19 +6,26 @@ import threading
 from enum import IntEnum
 from typing import Optional, Dict, Any
 
+import numpy as np
+
 import rl_core
 
 
 class MessageType(IntEnum):
+    # Initialize and its response are JSON, a step and its action raw numbers, an error JSON
     # Client -> Server
     INITIALIZE = 0
-    GET_ACTION = 1
-    STORE_TRANSITION = 2
+    STEP = 3
     # Server -> Client
     INIT_RESPONSE = 10
     ACTION_RESPONSE = 11
-    TRANSITION_ACK = 12
     ERROR = 255
+
+
+# A step, little-endian: flags, reward, boss HP, episode seconds, then the observation as float32.
+# Its answer is the action as int32, or nothing when done. See SocketClient.StepAsync.
+STEP_HEADER = struct.Struct("<Bfif")
+EPISODE_START, HAS_REWARD, DONE = 1, 2, 4
 
 
 class RLSocketServer:
@@ -84,44 +91,41 @@ class RLSocketServer:
             return None, None
         msg_type = MessageType(msg_type_byte[0])
 
-        payload_length = length - 1
-        payload = {}
-        if payload_length > 0:
-            payload_bytes = self._recv_exact(conn, payload_length)
-            if payload_bytes is None:
+        payload = b''
+        if length > 1:
+            payload = self._recv_exact(conn, length - 1)
+            if payload is None:
                 return None, None
-            payload = json.loads(payload_bytes.decode('utf-8'))
 
         return msg_type, payload
 
-    def send_message(self, conn: socket.socket, msg_type: MessageType, payload: Dict[str, Any]):
-        payload_bytes = json.dumps(payload).encode('utf-8')
-        length = 1 + len(payload_bytes)
+    def send_message(self, conn: socket.socket, msg_type: MessageType, payload: bytes):
+        conn.sendall(struct.pack('>IB', 1 + len(payload), msg_type) + payload)
 
-        full_message = struct.pack('>I', length) + bytes([msg_type]) + payload_bytes
-        conn.sendall(full_message)
+    def send_json(self, conn: socket.socket, msg_type: MessageType, payload: Dict[str, Any]):
+        self.send_message(conn, msg_type, json.dumps(payload).encode('utf-8'))
 
-    def _recv_exact(self, conn: socket.socket, n: int) -> Optional[bytes]:
-        data = b''
-        while len(data) < n:
-            chunk = conn.recv(n - len(data))
-            if not chunk:
+    def _recv_exact(self, conn: socket.socket, n: int) -> Optional[bytearray]:
+        data = bytearray(n)
+        view = memoryview(data)
+        received = 0
+        while received < n:
+            count = conn.recv_into(view[received:])
+            if not count:
                 return None
-            data += chunk
+            received += count
         return data
 
     def process_message(self, conn: socket.socket, client_id: int, msg_type: MessageType,
-                        payload: Dict[str, Any]):
+                        payload: bytes):
         try:
             if msg_type == MessageType.INITIALIZE:
-                self.handle_initialize(conn, client_id, payload)
-            elif msg_type == MessageType.GET_ACTION:
-                self.handle_get_action(conn, client_id, payload)
-            elif msg_type == MessageType.STORE_TRANSITION:
-                self.handle_store_transition(conn, client_id, payload)
+                self.handle_initialize(conn, client_id, json.loads(payload.decode('utf-8')))
+            elif msg_type == MessageType.STEP:
+                self.handle_step(conn, client_id, payload)
         except Exception as e:
             print(f"[SocketServer] Client {client_id}: error processing {msg_type.name}: {e}")
-            self.send_message(conn, MessageType.ERROR, {'error': str(e)})
+            self.send_json(conn, MessageType.ERROR, {'error': str(e)})
 
     def handle_initialize(self, conn: socket.socket, client_id: int, payload: Dict[str, Any]):
         boss_name = payload['boss_name']
@@ -156,23 +160,14 @@ class RLSocketServer:
             'observation_size': init_response["observation_size"],
             'checkpoint_loaded': init_response["checkpoint_loaded"]
         }
-        self.send_message(conn, MessageType.INIT_RESPONSE, response)
+        self.send_json(conn, MessageType.INIT_RESPONSE, response)
 
-    def handle_get_action(self, conn: socket.socket, client_id: int, payload: Dict[str, Any]):
+    def handle_step(self, conn: socket.socket, client_id: int, payload: bytes):
+        flags, reward, boss_hp, episode_seconds = STEP_HEADER.unpack_from(payload)
+        state = np.frombuffer(payload, dtype='<f4', offset=STEP_HEADER.size)
         with self.model_lock:
-            action = rl_core.get_action(client_id, payload['state'], payload.get('episode_start', False))
-        self.send_message(conn, MessageType.ACTION_RESPONSE, {'action': action})
-
-    def handle_store_transition(self, conn: socket.socket, client_id: int, payload: Dict[str, Any]):
-        with self.model_lock:
-            rl_core.store_transition(
-                client_id,
-                payload['state'],
-                payload['action'],
-                payload['reward'],
-                payload['next_state'],
-                payload['done'],
-                payload['boss_hp'],
-                payload['episode_seconds'],
-            )
-        self.send_message(conn, MessageType.TRANSITION_ACK, {'success': True})
+            action = rl_core.step(client_id, state, bool(flags & EPISODE_START),
+                                  reward if flags & HAS_REWARD else None, bool(flags & DONE),
+                                  boss_hp, episode_seconds)
+        self.send_message(conn, MessageType.ACTION_RESPONSE,
+                          b'' if action is None else np.asarray(action, dtype='<i4').tobytes())
