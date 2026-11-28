@@ -225,10 +225,13 @@ namespace SilksongRL
             currentObs = State(currentObs);
 
             // Terminal rewards
+            // Must return here: currentObs is already the next fight's. Kept small: a big death
+            // penalty made the agent too scared to try and get hits, it ended up just stalling
             if (whoDied == 0)
-                return -100f;
+                return -3f;
+
             if (whoDied == 1)
-                return 500f;
+                return 50f;
 
             float reward = 0f;
 
@@ -241,9 +244,8 @@ namespace SilksongRL
             float bossHPLoss = prevBossHP - currBossHP;
             float heroHPLoss = prevHeroHP - currHeroHP;
 
-            // A whole kill is worth about what it is for Lace 2 (800 HP * 1.2)
-            reward += bossHPLoss * 0.65f;
-            reward -= heroHPLoss * 15.0f;
+            reward += bossHPLoss * 0.3f;
+            reward -= heroHPLoss * 3.0f;
 
             // Position-based shaping
             float prevHeroX = previousObs[0] * (MAX_POS_X - MIN_POS_X) + MIN_POS_X;
@@ -262,16 +264,16 @@ namespace SilksongRL
             if (heroHPLoss == 0)
             {
                 float distanceChange = prevDistance - currDistance;
-                reward += distanceChange * 0.02f;
+                reward += distanceChange * 0.002f;
             }
 
             // Discourage running away too far from the boss
             if (currDistance > 15f)
             {
-                reward -= 0.05f;
+                reward -= 0.005f;
             }
 
-            reward += 0.01f;  // Survival reward
+            reward -= 0.001f;  // Time-wasting penalty
 
             return reward;
         }
