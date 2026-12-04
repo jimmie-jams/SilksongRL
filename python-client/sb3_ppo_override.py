@@ -6,6 +6,13 @@ from dataclasses import dataclass, field
 import numpy as np
 import torch
 from stable_baselines3 import PPO
+from stable_baselines3.common.buffers import DictRolloutBuffer
+from stable_baselines3.common.distributions import (
+    BernoulliDistribution,
+    CategoricalDistribution,
+    MultiCategoricalDistribution,
+)
+from stable_baselines3.common.type_aliases import DictRolloutBufferSamples
 import matplotlib.pyplot as plt
 from typing import Dict, List, Any, Optional, Tuple
 
@@ -66,6 +73,114 @@ class _Game:
     episode_steps: int = 0
 
 
+class _DeviceDictRolloutBuffer(DictRolloutBuffer):
+    """
+    Moves the whole rollout to the policy's device once and slices minibatches there. SB3 gathers
+    every minibatch in RAM and copies it over, which was nearly all of an update's time.
+    """
+
+    FIELDS = ("actions", "values", "log_probs", "advantages", "returns")
+
+    def get(self, batch_size: Optional[int] = None):
+        if not self.generator_ready:
+            # Flattened as SB3 does. The observations move over for good. The rest stay arrays as
+            # well, since train() reads values and returns once it is done.
+            self.observations = {key: torch.as_tensor(self.swap_and_flatten(obs), device=self.device)
+                                 for key, obs in self.observations.items()}
+            for name in self.FIELDS:
+                setattr(self, name, self.swap_and_flatten(getattr(self, name)))
+            # Actions cast to float32, as SB3 does per minibatch
+            self.on_device = {name: torch.as_tensor(getattr(self, name).astype(np.float32, copy=False), device=self.device)
+                              for name in self.FIELDS}
+            self.generator_ready = True
+        yield from super().get(batch_size)
+
+    def _get_samples(self, batch_inds: np.ndarray, env: Any = None) -> DictRolloutBufferSamples:
+        batch_inds = torch.as_tensor(batch_inds, device=self.device)
+        fields = self.on_device
+        return DictRolloutBufferSamples(
+            observations={key: obs[batch_inds] for key, obs in self.observations.items()},
+            actions=fields["actions"][batch_inds],
+            old_values=fields["values"][batch_inds].flatten(),
+            old_log_prob=fields["log_probs"][batch_inds].flatten(),
+            advantages=fields["advantages"][batch_inds].flatten(),
+            returns=fields["returns"][batch_inds].flatten(),
+        )
+
+
+class _CudaActGraph:
+    """
+    Captures the policy's batch-1 forward pass (features -> action_logits, value) into a single
+    CUDA Graph so act() submits one GPU graph replay instead of dozens of small kernels.
+    Action sampling runs on CPU from the tiny logits vector. Because Adam updates policy weights
+    in-place, the captured graph stays valid across PPO updates without recapture.
+    """
+
+    def __init__(self, policy: Any, sample_obs: Any) -> None:
+        self.policy = policy
+        self.is_dict = isinstance(sample_obs, dict)
+        device = policy.device
+
+        if self.is_dict:
+            self.cpu_obs = {
+                k: torch.empty((1,) + np.asarray(v).shape, dtype=torch.float32, pin_memory=True)
+                for k, v in sample_obs.items()
+            }
+            self.static_obs: Any = {
+                k: torch.empty_like(t, device=device) for k, t in self.cpu_obs.items()
+            }
+        else:
+            arr = np.asarray(sample_obs, dtype=np.float32)
+            self.cpu_obs = torch.empty((1,) + arr.shape, dtype=torch.float32, pin_memory=True)
+            self.static_obs = torch.empty_like(self.cpu_obs, device=device)
+
+        policy.set_training_mode(False)
+        self._copy_in(sample_obs)
+
+        # Warm up on a side stream so cuDNN/cuBLAS initialize workspaces outside capture
+        stream = torch.cuda.Stream(device=device)
+        stream.wait_stream(torch.cuda.current_stream(device))
+        with torch.cuda.stream(stream), torch.no_grad():
+            for _ in range(3):
+                self._forward()
+        torch.cuda.current_stream(device).wait_stream(stream)
+        torch.cuda.synchronize(device)
+
+        self.graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self.graph), torch.no_grad():
+            self.static_logits, self.static_value = self._forward()
+
+    def _copy_in(self, obs: Any) -> None:
+        if self.is_dict:
+            for k, v in obs.items():
+                self.cpu_obs[k].copy_(torch.as_tensor(v, dtype=torch.float32).unsqueeze(0))
+                self.static_obs[k].copy_(self.cpu_obs[k], non_blocking=True)
+        else:
+            self.cpu_obs.copy_(torch.as_tensor(obs, dtype=torch.float32).unsqueeze(0))
+            self.static_obs.copy_(self.cpu_obs, non_blocking=True)
+
+    def _forward(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        features = self.policy.extract_features(self.static_obs)
+        if self.policy.share_features_extractor:
+            latent_pi, latent_vf = self.policy.mlp_extractor(features)
+        else:
+            pi_features, vf_features = features
+            latent_pi = self.policy.mlp_extractor.forward_actor(pi_features)
+            latent_vf = self.policy.mlp_extractor.forward_critic(vf_features)
+        return self.policy.action_net(latent_pi), self.policy.value_net(latent_vf)
+
+    def act(self, obs: Any) -> Tuple[np.ndarray, float, float]:
+        with torch.no_grad():
+            self._copy_in(obs)
+            self.graph.replay()
+            logits = self.static_logits.cpu()
+            value = self.static_value.item()
+            dist = self.policy.action_dist.proba_distribution(action_logits=logits)
+            action = dist.sample()
+            log_prob = dist.log_prob(action)
+        return action.numpy()[0], value, log_prob.item()
+
+
 def _stack(observations: List[Any]) -> Any:
     """Batch per-game observations, flat arrays or dicts of arrays."""
     if isinstance(observations[0], dict):
@@ -102,6 +217,7 @@ class CustomPPO(PPO):
 
         # Keyed by the server's connection id. Never saved: unfinished steps die with the server.
         self.games: Dict[int, _Game] = {}
+        self._act_graph: Optional[_CudaActGraph] = None
 
         # Initilalize logger or SB3 complains
         if not hasattr(self, '_logger') or self._logger is None:
@@ -118,7 +234,7 @@ class CustomPPO(PPO):
         return self._logger
 
     def _excluded_save_params(self) -> List[str]:
-        return super()._excluded_save_params() + list(self.STATS) + ["games"]
+        return super()._excluded_save_params() + list(self.STATS) + ["games", "_act_graph"]
 
     @classmethod
     def load(cls, path: str, **kwargs: Any) -> "CustomPPO":
@@ -204,6 +320,18 @@ class CustomPPO(PPO):
 
     def act(self, obs: Any) -> Tuple[np.ndarray, float, float]:
         """An action for one observation, with the value and log-probability to store it with."""
+        if (
+            self.device.type == "cuda"
+            and isinstance(
+                self.policy.action_dist,
+                (CategoricalDistribution, MultiCategoricalDistribution, BernoulliDistribution),
+            )
+        ):
+            graph = getattr(self, "_act_graph", None)
+            if graph is None:
+                graph = self._act_graph = _CudaActGraph(self.policy, obs)
+            return graph.act(obs)
+
         self.policy.set_training_mode(False)
         with torch.no_grad():
             action, value, log_prob = self.policy(self._obs_to_tensor(obs))
@@ -285,7 +413,8 @@ class CustomPPO(PPO):
                     last_values.append(self.policy.predict_values(self._obs_to_tensor(game.next_obs)).item())
                 dones.append(game.last_done)
 
-        buffer = self.rollout_buffer_class(
+        buffer_class = _DeviceDictRolloutBuffer if self.rollout_buffer_class is DictRolloutBuffer else self.rollout_buffer_class
+        buffer = buffer_class(
             n,
             self.observation_space,
             self.action_space,

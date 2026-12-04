@@ -71,6 +71,11 @@ namespace SilksongRL
         private TimeManager.TimeControlInstance serverPause;
         private float serverPauseStartReal;
 
+        // A pause this long is the server training, which is several times slower while every
+        // game keeps rendering flat out. Idle each frame until it ends.
+        private const float IdleAfterPausedSeconds = 0.25f;
+        private const int IdleFrameMs = 50;
+
         // Per-episode step accounting, logged when the episode ends
         private int stepsDue, transitionsSent, stepsTimed;
         private double stepMsTotal;
@@ -188,7 +193,7 @@ namespace SilksongRL
             
             SetUpSaveStateResets();
 
-            episodeManager = new TrainingEpisodeManager(currentEncounter, encounterSaveState);
+            episodeManager = new TrainingEpisodeManager(currentEncounter, encounterSaveState, configGameSpeed.Value);
             episodeManager.OnResetComplete = ResetRL;
             episodeManager.OnResetFailed = StopOnResetFailure;
 
@@ -326,6 +331,10 @@ namespace SilksongRL
                 serverPause.Release();
                 serverPause = null;
                 pausedReal += Time.realtimeSinceStartup - serverPauseStartReal;
+            }
+            else if (serverPause != null && Time.realtimeSinceStartup - serverPauseStartReal > IdleAfterPausedSeconds)
+            {
+                System.Threading.Thread.Sleep(IdleFrameMs);
             }
 
             // Toggle the screen capture test tool (and log resolution diagnostics) when pressing L
@@ -593,6 +602,8 @@ namespace SilksongRL
             isAgentControlEnabled = false;
             currentAction = new Action();
             isProcessingStep = false;
+            // Disarmed mid-reset: do not leave the game playing at the entrance's speed
+            episodeManager?.EndFastForward();
             if (wasRunning)
                 StaticLogger.LogInfo($"[RL] Agent control disabled ({why}).");
         }

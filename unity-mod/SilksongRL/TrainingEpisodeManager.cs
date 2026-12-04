@@ -19,6 +19,7 @@ namespace SilksongRL
             BossDead,        // Boss died, need to reset
             HeroStuck,       // Hero stuck (e.g., below ground), need to force reset
             Resetting,       // Savestate load requested, waiting for the arena to come back
+            ResetStalled,    // A load stalled partway, loading it again
             Failed           // Reset could not be performed; training stops
         }
 
@@ -49,14 +50,40 @@ namespace SilksongRL
         private bool hasTriggeredReset = false;
         private float resetSequenceStartTime = 0f;
 
+        // A load that stalls partway (once, her intro never finished) can go through when loaded
+        // again, so try a few more times before stopping the run.
+        private const int MAX_RESET_RETRIES = 3;
+        private int resetRetries = 0;
+
+        // The boss's entrance has nothing to act on or learn from, so it plays out at this speed
+        // (or the training speed, if that is faster) and the fight starts back at gameSpeed
+        private const float INTRO_GAME_SPEED = 10f;
+        private readonly float gameSpeed;
+        private bool fastForwarding = false;
+
         public System.Action OnResetComplete;
         public System.Action OnResetFailed;
 
-        public TrainingEpisodeManager(IBossEncounter encounter, EncounterSaveState saveState)
+        public TrainingEpisodeManager(IBossEncounter encounter, EncounterSaveState saveState, float gameSpeed)
         {
             this.encounter = encounter;
             this.saveState = saveState;
+            this.gameSpeed = gameSpeed;
             CurrentState = EpisodeState.Training;
+        }
+
+        /// <summary>Back to the training speed if an entrance was being fast-forwarded.</summary>
+        public void EndFastForward()
+        {
+            if (!fastForwarding) return;
+            fastForwarding = false;
+            DebugModSaveStates.TrySetGameSpeed(gameSpeed);
+        }
+
+        private void FastForward()
+        {
+            if (fastForwarding) return;
+            fastForwarding = DebugModSaveStates.TrySetGameSpeed(Mathf.Max(gameSpeed, INTRO_GAME_SPEED));
         }
 
         /// <summary>
@@ -145,6 +172,9 @@ namespace SilksongRL
                 case EpisodeState.Resetting:
                     return WaitForSaveStateLoad(hero, boss);
 
+                case EpisodeState.ResetStalled:
+                    return RequestSaveStateLoad(hero, "Reset stalled");
+
                 case EpisodeState.Failed:
                     return true;
 
@@ -163,6 +193,8 @@ namespace SilksongRL
             hasTriggeredReset = false;
             resetLoadRequested = false;
             loadAttempts = 0;
+            resetRetries = 0;
+            fastForwarding = false; // RLManager sets the speed as the run starts
             LethalDamagePatch.LethalDamageBlocked = false;
             consecutiveStuckSteps = 0;
         }
@@ -172,10 +204,12 @@ namespace SilksongRL
         /// </summary>
         public void ResetEpisode()
         {
+            EndFastForward();
             CurrentState = EpisodeState.Training;
             hasTriggeredReset = false;
             resetLoadRequested = false;
             loadAttempts = 0;
+            resetRetries = 0;
             LethalDamagePatch.LethalDamageBlocked = false;
             consecutiveStuckSteps = 0;
 
@@ -232,11 +266,32 @@ namespace SilksongRL
         /// </summary>
         private void FailReset(string message)
         {
+            EndFastForward();
             CurrentState = EpisodeState.Failed;
             hasTriggeredReset = false;
             resetLoadRequested = false;
             RLManager.StaticLogger?.LogError($"[TrainingEpisodeManager] Reset failed: {message}");
             OnResetFailed?.Invoke();
+        }
+
+        /// <summary>
+        /// A load got stuck partway: load the savestate again, up to MAX_RESET_RETRIES times.
+        /// </summary>
+        private bool RetryReset(string message)
+        {
+            if (resetRetries >= MAX_RESET_RETRIES)
+            {
+                FailReset($"{message}, {resetRetries + 1} loads in a row");
+                return false;
+            }
+            resetRetries++;
+            EndFastForward();
+            RLManager.StaticLogger?.LogWarning(
+                $"[TrainingEpisodeManager] {message} - retrying ({resetRetries}/{MAX_RESET_RETRIES})");
+            hasTriggeredReset = false;
+            resetLoadRequested = false;
+            CurrentState = EpisodeState.ResetStalled;
+            return true;
         }
 
         private void BeginWaitingForLoad()
@@ -258,10 +313,7 @@ namespace SilksongRL
             if (DebugModSaveStates.IsLoading)
             {
                 if (timedOut)
-                {
-                    FailReset($"savestate load did not finish within {LOAD_TIMEOUT_SECONDS}s");
-                    return false;
-                }
+                    return RetryReset($"savestate load did not finish within {LOAD_TIMEOUT_SECONDS}s");
                 return true;
             }
 
@@ -270,22 +322,17 @@ namespace SilksongRL
             if (boss == null)
             {
                 if (timedOut)
-                {
-                    FailReset(
+                    return RetryReset(
                         $"the boss did not appear within {LOAD_TIMEOUT_SECONDS}s of the savestate load. " +
                         "Does this savestate drop the hero into the encounter?");
-                    return false;
-                }
                 return true;
             }
 
             if (!encounter.StartFight(boss))
             {
+                FastForward();
                 if (timedOut)
-                {
-                    FailReset($"the fight did not start within {LOAD_TIMEOUT_SECONDS}s of the savestate load");
-                    return false;
-                }
+                    return RetryReset($"the fight did not start within {LOAD_TIMEOUT_SECONDS}s of the savestate load");
                 return true;
             }
 
