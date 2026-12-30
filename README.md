@@ -124,6 +124,11 @@ The Unity mod communicates with the Python socket server:
    pip install -r requirements.txt
    ```
 
+   **GPU note (Windows):** `pip install torch` pulls the CPU-only build by default on Windows. That is fine for vector-only encounters like `Lace_1` (which run on CPU anyway), but visual/hybrid encounters (`Lace_2`, `Savage_Beastfly`, `Karmelita`) train much faster on a GPU. If you have an NVIDIA GPU, install a CUDA-enabled PyTorch build from https://pytorch.org/get-started/locally/ before running `pip install -r requirements.txt` (or reinstall `torch` with `--index-url https://download.pytorch.org/whl/cu124`, matching your CUDA driver version). You can verify it with:
+   ```bash
+   python -c "import torch; print(torch.cuda.is_available())"
+   ```
+
 4. **Create your config:**
    ```bash
    cp server_config.json.example server_config.json
