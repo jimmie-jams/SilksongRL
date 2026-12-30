@@ -169,14 +169,14 @@ class _CudaActGraph:
             latent_vf = self.policy.mlp_extractor.forward_critic(vf_features)
         return self.policy.action_net(latent_pi), self.policy.value_net(latent_vf)
 
-    def act(self, obs: Any) -> Tuple[np.ndarray, float, float]:
+    def act(self, obs: Any, deterministic: bool = False) -> Tuple[np.ndarray, float, float]:
         with torch.no_grad():
             self._copy_in(obs)
             self.graph.replay()
             logits = self.static_logits.cpu()
             value = self.static_value.item()
             dist = self.policy.action_dist.proba_distribution(action_logits=logits)
-            action = dist.sample()
+            action = dist.mode() if deterministic else dist.sample()
             log_prob = dist.log_prob(action)
         return action.numpy()[0], value, log_prob.item()
 
@@ -318,7 +318,7 @@ class CustomPPO(PPO):
                 obs = np.array(obs, dtype=np.float32)
             return torch.as_tensor(obs).float().unsqueeze(0).to(self.device)
 
-    def act(self, obs: Any) -> Tuple[np.ndarray, float, float]:
+    def act(self, obs: Any, deterministic: bool = False) -> Tuple[np.ndarray, float, float]:
         """An action for one observation, with the value and log-probability to store it with."""
         if (
             self.device.type == "cuda"
@@ -330,11 +330,11 @@ class CustomPPO(PPO):
             graph = getattr(self, "_act_graph", None)
             if graph is None:
                 graph = self._act_graph = _CudaActGraph(self.policy, obs)
-            return graph.act(obs)
+            return graph.act(obs, deterministic=deterministic)
 
         self.policy.set_training_mode(False)
         with torch.no_grad():
-            action, value, log_prob = self.policy(self._obs_to_tensor(obs))
+            action, value, log_prob = self.policy(self._obs_to_tensor(obs), deterministic=deterministic)
         return action.cpu().numpy()[0], value.item(), log_prob.item()
 
     def store_transition(

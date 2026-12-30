@@ -218,6 +218,8 @@ def main():
                         help="Seconds between RL steps (mod's StepInterval).")
     parser.add_argument("--game-speed", type=float, metavar="X",
                         help="Game speed once the agent takes control, e.g. 2 for double (mod's GameSpeed).")
+    parser.add_argument("--lr", type=float, metavar="RATE",
+                        help="Override PPO learning rate (applies to both fresh models and resumed checkpoints, e.g. 3e-5).")
     parser.add_argument("--host", help="Address to bind the server to.")
     parser.add_argument("--port", type=int, help="Port to bind the server to. Also set on the mod.")
     parser.add_argument("--launch-mode", choices=("auto", "proton", "direct"), default="auto",
@@ -316,6 +318,13 @@ def main():
     elif boss is not None:
         print("[Launcher] WARNING: could not find the game, so --boss was not applied. "
               "Set TargetBoss in silksongrl.cfg yourself.")
+
+    if args.lr is not None:
+        import rl_core
+        rl_core.learning_rate_override = args.lr
+    if args.eval_mode:
+        import rl_core
+        rl_core.deterministic_eval = True
 
     runner, description = build_server(host, port)
 

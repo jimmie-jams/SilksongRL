@@ -5,6 +5,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
+from stable_baselines3.common.utils import ConstantSchedule, FloatSchedule
 
 from policies import ActorFeaturesExtractor, AsymmetricActorCriticPolicy
 from sb3_ppo_override import CustomPPO, latest_checkpoint
@@ -20,6 +21,8 @@ visual_height: Optional[int] = None     # Height of visual observation (0 if vec
 visual_frames: Optional[int] = None     # Latest frames the policy sees (0 if vector-only)
 critic_state_dim: int = 0               # Full-state vector for asymmetric critic (0 if unused)
 critic_state_source: Optional[str] = None  # 'trailing' (after frame) or 'leading' (before frame)
+learning_rate_override: Optional[float] = None  # Set by launcher (--lr) to override fresh or resumed LR
+deterministic_eval: bool = False  # Set by launcher (--eval) for deterministic greedy actions
 checkpoint_loaded = False
 
 # Every step stores a 160 KB frame stack. After the first big block is freed, glibc serves blocks
@@ -167,11 +170,17 @@ def initialize_model(
 
     if checkpoint_path:
         print(f"[RLCore] Loading checkpoint: {checkpoint_path}")
-        model = CustomPPO.load(
-            checkpoint_path,
-            device=device,
-            boss_name=boss_name,
-        )
+        load_kwargs: Dict[str, Any] = dict(device=device, boss_name=boss_name)
+        if learning_rate_override is not None:
+            load_kwargs["custom_objects"] = {
+                "learning_rate": learning_rate_override,
+                "lr_schedule": FloatSchedule(ConstantSchedule(learning_rate_override)),
+            }
+        model = CustomPPO.load(checkpoint_path, **load_kwargs)
+        if learning_rate_override is not None:
+            for group in model.policy.optimizer.param_groups:
+                group["lr"] = learning_rate_override
+            print(f"[RLCore] Overrode learning_rate -> {learning_rate_override:g}")
         has_state = isinstance(model.observation_space, spaces.Dict) and "state" in model.observation_space.spaces
         critic_state_dim = available_state_dim if has_state else 0
         critic_state_source = available_state_source if has_state else None
@@ -196,6 +205,11 @@ def initialize_model(
                 f"encounter {expected_env.action_space}")
 
         checkpoint_loaded = True
+        print(f"[RLCore] Active hyperparams: lr={model.lr_schedule(1.0):g}, n_steps={model.n_steps}, "
+              f"batch_size={model.batch_size}, n_epochs={model.n_epochs}, "
+              f"clip_range={model.clip_range(1.0):g}, ent_coef={model.ent_coef:g}, target_kl={model.target_kl}")
+        if deterministic_eval:
+            print("[RLCore] Evaluation mode: deterministic (argmax) actions enabled")
         # A checkpoint keeps the architecture it was saved with
         if is_visual and not model.policy_kwargs.get("features_extractor_kwargs", {}).get("normalized_image"):
             print("[RLCore] WARNING: this checkpoint is from before the CNN and flattens the screen into the MLP. "
@@ -242,6 +256,7 @@ def initialize_model(
             policy_kwargs = dict(net_arch=[256, 256, 128])
             policy_desc = "MlpPolicy"
 
+        lr = learning_rate_override if learning_rate_override is not None else 1e-4
         print(f"[RLCore] No checkpoint found, initializing fresh model")
         print(f"[RLCore] Using policy: {policy_desc}")
         model = CustomPPO(
@@ -251,7 +266,7 @@ def initialize_model(
             verbose=1,
             n_steps=1024,
             batch_size=512,
-            learning_rate=1e-4,
+            learning_rate=lr,
             ent_coef=0.005,
             clip_range=0.2,
             n_epochs=4,
@@ -323,7 +338,7 @@ def step(game_id: int, state: np.ndarray, episode_start: bool, reward: Optional[
     if done:
         return None
 
-    action, value, log_prob = model.act(obs)
+    action, value, log_prob = model.act(obs, deterministic=deterministic_eval)
     last_actions[game_id] = (obs, action, value, log_prob)
     return action.tolist()
 
