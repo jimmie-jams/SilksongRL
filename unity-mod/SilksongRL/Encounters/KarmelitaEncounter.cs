@@ -189,7 +189,7 @@ namespace SilksongRL
             if (attack == null)
                 attack = boss.gameObject.AddComponent<AttackTracker>();
             vectorObs[17 + (int)attack.Attack] = 1f;
-            vectorObs[17 + NUM_ATTACK_CATEGORIES] = Mathf.Clamp01((Time.time - attack.Since) / MAX_ATTACK_TIME);
+            vectorObs[17 + NUM_ATTACK_CATEGORIES] = Mathf.Clamp01((float)((Time.timeAsDouble - attack.Since) / MAX_ATTACK_TIME));
 
             // Bind costs 9 of this savestate's 17 silk
             vectorObs[17 + NUM_ATTACK_CATEGORIES + 1] =
@@ -329,7 +329,7 @@ namespace SilksongRL
         private class AttackTracker : MonoBehaviour
         {
             public AttackCategory Attack = AttackCategory.Idle;
-            public float Since;
+            public double Since;
 
             private PlayMakerFSM control;
             private string state;
@@ -337,7 +337,7 @@ namespace SilksongRL
             private void Awake()
             {
                 control = GetComponents<PlayMakerFSM>().FirstOrDefault(fsm => fsm.FsmName == "Control");
-                Since = Time.time;
+                Since = Time.timeAsDouble;
             }
 
             private void Update()
@@ -353,7 +353,7 @@ namespace SilksongRL
                 if (attack != Attack || windUp)
                 {
                     Attack = attack;
-                    Since = Time.time;
+                    Since = Time.timeAsDouble;
                 }
             }
         }

@@ -65,7 +65,7 @@ namespace SilksongRL
 
         public static Action currentAction = new Action();
 
-        private float lastStepTime = 0f;
+        private double lastStepTime = 0.0;
 
         // Holds the game still while a step is late, e.g. while the server trains
         private TimeManager.TimeControlInstance serverPause;
@@ -80,7 +80,8 @@ namespace SilksongRL
         private int stepsDue, transitionsSent, stepsTimed, framesRendered;
         private double stepMsTotal;
         private float pausedReal;
-        private float episodeStartReal, episodeStartGame, resetStartReal = -1f;
+        private float episodeStartReal, resetStartReal = -1f;
+        private double episodeStartGame;
 
         // How the episode that just ended went, sent along with its final transition
         private int episodeEndBossHp;
@@ -440,8 +441,10 @@ namespace SilksongRL
                 return; // Skip normal step processing during reset
             }
 
-            // Step on a **frame independent** fixed time interval 
-            if (Time.fixedTime - lastStepTime >= stepInterval)
+            // Step on a **frame independent** fixed time interval. Double precision avoids
+            // float32 ULP drift in Time.fixedTime over long sessions (e.g. snapping 0.1s -> 0.125s
+            // past 2^18 s); the small epsilon avoids 5 * 0.02f landing a hair below 0.1f.
+            if (Time.fixedTimeAsDouble - lastStepTime >= stepInterval - 1e-6)
             {
                 // The last step has no action yet. Pause until it does (Update resumes) rather
                 // than play on with the old one.
@@ -454,7 +457,7 @@ namespace SilksongRL
                     }
                     return;
                 }
-                lastStepTime = Time.fixedTime;
+                lastStepTime = Time.fixedTimeAsDouble;
                 _ = StepRLAsync();
             }
         }
@@ -544,7 +547,7 @@ namespace SilksongRL
         private void RecordEpisodeEnd(bool bossDied)
         {
             float fightReal = Time.realtimeSinceStartup - episodeStartReal;
-            float fightGame = Time.fixedTime - episodeStartGame;
+            float fightGame = (float)(Time.fixedTimeAsDouble - episodeStartGame);
             episodeEndBossHp = Boss != null ? Boss.hp : 0;
             episodeEndSeconds = fightGame;
             StaticLogger.LogInfo(
@@ -564,7 +567,7 @@ namespace SilksongRL
         private void StartEpisodeClock()
         {
             episodeStartReal = Time.realtimeSinceStartup;
-            episodeStartGame = Time.fixedTime;
+            episodeStartGame = Time.fixedTimeAsDouble;
         }
 
 
