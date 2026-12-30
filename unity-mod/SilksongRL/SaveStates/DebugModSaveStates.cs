@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using BepInEx;
 using BepInEx.Bootstrap;
+using HarmonyLib;
 using UnityEngine;
 
 namespace SilksongRL
@@ -31,6 +32,8 @@ namespace SilksongRL
     ///     public PlayerData savedPd / public SceneData savedSd -- the world state, used by AutoStart
     ///   MonoBehaviours/TimeScale.cs
     ///     public static float CustomTimeScale { get; set; } -- game speed, used for GameSpeed
+    ///   Helpers/HudHelper.cs
+    ///     public static void RefreshMasks()               -- patched, see RefreshMasksPostfix
     ///
 
     /// </summary>
@@ -120,12 +123,40 @@ namespace SilksongRL
                 customTimeScaleProperty = asm.GetType("DebugMod.MonoBehaviours.TimeScale")?
                     .GetProperty("CustomTimeScale", BindingFlags.Public | BindingFlags.Static);
 
+                MethodInfo refreshMasks = asm.GetType("DebugMod.Helpers.HudHelper")?
+                    .GetMethod("RefreshMasks", BindingFlags.Public | BindingFlags.Static);
+                if (refreshMasks != null)
+                    new Harmony("silksongrl").Patch(refreshMasks,
+                        postfix: new HarmonyMethod(typeof(DebugModSaveStates), nameof(RefreshMasksPostfix)));
+                else
+                    RLManager.StaticLogger?.LogWarning("[SaveStates] DebugMod's HudHelper.RefreshMasks not found, masks may be wrong after a reset");
+
                 IsAvailable = true;
                 RLManager.StaticLogger?.LogInfo($"[SaveStates] Hooked DebugMod savestate loader (version {info.Metadata.Version})");
             }
             catch (Exception e)
             {
                 Fail($"error hooking DebugMod: {e.Message}");
+            }
+        }
+
+        /// <summary>
+        /// RefreshMasks reruns each mask's health_display FSM from "Check Max HP" while its component
+        /// is disabled. Partway through, "Check if Full" sends an event with SendEventEnableFsm, which
+        /// switches a disabled FSM back off, so masks that were empty stay drawn empty. Rerunning it
+        /// with the component enabled lets it finish.
+        /// </summary>
+        private static void RefreshMasksPostfix()
+        {
+            Transform health = GameCameras.instance?.hudCanvasSlideOut?.transform.Find("Health");
+            if (health == null) return;
+
+            foreach (PlayMakerFSM fsm in health.GetComponentsInChildren<PlayMakerFSM>())
+            {
+                // Blue (lifeblood) masks also name their FSM health_display, but use another template
+                if (fsm.FsmTemplate == null || fsm.FsmTemplate.name != "health_display") continue;
+                fsm.enabled = true;
+                fsm.SetState("Check Max HP");
             }
         }
 

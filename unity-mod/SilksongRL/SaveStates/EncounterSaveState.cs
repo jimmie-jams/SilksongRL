@@ -141,15 +141,32 @@ namespace SilksongRL
         /// so the new copy's managers are taken off the list too, before they fill anything. What
         /// they fill afterwards is never destroyed. Putting them back on the list before each load
         /// lets the game free them as it would for any other scene.
+        ///
+        /// On 1.1.33339 some pools still grow: Karmelita's spear sets by about one every three
+        /// resets, her sickles more slowly. Over a few hours that is tens of thousands of objects
+        /// per game. So each pool is also trimmed back to its startup size. The episode is over by
+        /// now, so DestroyPooled recalling copies that are still out does no harm.
         /// </summary>
         private static void TrackScenePools()
         {
             foreach (PersonalObjectPool pool in UnityEngine.Object.FindObjectsByType<PersonalObjectPool>(
                          UnityEngine.FindObjectsInactive.Include, UnityEngine.FindObjectsSortMode.None))
             {
-                if (pool.gameObject.scene.name != "DontDestroyOnLoad" &&
-                    !PersonalObjectPool._activePoolManagers.Contains(pool))
+                if (pool.gameObject.scene.name == "DontDestroyOnLoad")
+                    continue;
+                if (!PersonalObjectPool._activePoolManagers.Contains(pool))
                     PersonalObjectPool._activePoolManagers.Add(pool);
+
+                if (pool.startupPool == null)
+                    continue;
+                foreach (StartupPool entry in pool.startupPool)
+                {
+                    if (entry.prefab == null || entry.size <= 0)
+                        continue;
+                    int extra = ObjectPool.CountPooled(entry.prefab) - entry.size;
+                    if (extra > 0)
+                        ObjectPool.DestroyPooled(entry.prefab, extra);
+                }
             }
         }
 
