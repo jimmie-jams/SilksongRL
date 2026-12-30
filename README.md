@@ -6,7 +6,7 @@ Reinforcement learning system for training AI agents to play Hollow Knight: Silk
 
 https://github.com/user-attachments/assets/27f0056e-22be-48bb-b993-6b99bd37e6fb
 
-https://www.youtube.com/watch?v=JXNFkNqC2L4
+[**Full video on Karmelita!**](https://www.youtube.com/watch?v=JXNFkNqC2L4)
 
 - ✅ [**Lace 1**](docs/encounters/lace_1.md) 
 - ✅ [**Lace 2**](docs/encounters/lace_2.md)
