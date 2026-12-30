@@ -31,6 +31,7 @@ namespace SilksongRL
         private int lastScreenHeight;
         
         private float[] cachedObservation;
+        private float[] greyscaleBuffer;
 
         /// <summary>
         /// If true, each observation pixel averages the screen area it covers. If false, it samples
@@ -39,9 +40,9 @@ namespace SilksongRL
         /// </summary>
         public bool SmoothDownscale { get; set; }
 
-        private const float LUM_R = 0.2126f;
-        private const float LUM_G = 0.7152f;
-        private const float LUM_B = 0.0722f;
+        private const float LUM_R = 0.2126f / 255f;
+        private const float LUM_G = 0.7152f / 255f;
+        private const float LUM_B = 0.0722f / 255f;
 
 
         public ScreenCapture(int width = 84, int height = 84, int cropT = 0, int cropB = 0, int cropL = 0, int cropR = 0)
@@ -68,6 +69,7 @@ namespace SilksongRL
             downsizedTexture = new Texture2D(targetWidth, targetHeight, TextureFormat.RGB24, false);
             downsizeRenderTexture = new RenderTexture(targetWidth, targetHeight, 0, RenderTextureFormat.ARGB32);
             downsizeRenderTexture.filterMode = FilterMode.Bilinear;
+            greyscaleBuffer = new float[targetWidth * targetHeight];
             
             CreateScreenRenderTexture(Screen.width, Screen.height);
             
@@ -83,6 +85,7 @@ namespace SilksongRL
             }
             
             preUIRenderTexture = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
+            preUIRenderTexture.filterMode = FilterMode.Bilinear;
             lastScreenWidth = width;
             lastScreenHeight = height;
         }
@@ -142,28 +145,21 @@ namespace SilksongRL
             }
             
             RenderTexture previous = RenderTexture.active;
-            
-            RenderTexture.active = preUIRenderTexture;
-            
-            Rect cropRect = new Rect(cropLeft, cropBottom, croppedWidth, croppedHeight);
-            
-            Texture2D tempCropped = new Texture2D(croppedWidth, croppedHeight, TextureFormat.RGB24, false);
-            tempCropped.ReadPixels(cropRect, 0, 0);
-            tempCropped.Apply();
-            
+
+            // Crop and downscale entirely on the GPU (no full-screen ReadPixels or per-frame Texture2D).
+            Vector2 cropScale = new Vector2((float)croppedWidth / screenW, (float)croppedHeight / screenH);
+            Vector2 cropOffset = new Vector2((float)cropLeft / screenW, (float)cropBottom / screenH);
+
             if (SmoothDownscale)
-                BlitAveraged(tempCropped, croppedWidth, croppedHeight);
+                BlitAveraged(preUIRenderTexture, croppedWidth, croppedHeight, cropScale, cropOffset);
             else
-                Graphics.Blit(tempCropped, downsizeRenderTexture);
-            
+                Graphics.Blit(preUIRenderTexture, downsizeRenderTexture, cropScale, cropOffset);
+
             RenderTexture.active = downsizeRenderTexture;
             downsizedTexture.ReadPixels(new Rect(0, 0, targetWidth, targetHeight), 0, 0);
-            downsizedTexture.Apply();
-            
+
             RenderTexture.active = previous;
-            
-            Object.Destroy(tempCropped);
-            
+
             return ToGreyscaleArray(downsizedTexture);
         }
 
@@ -171,10 +167,12 @@ namespace SilksongRL
         /// Downsizes by halving on the GPU while an axis stays at least the target size, then blits
         /// the rest of the way. A bilinear blit to exactly half averages each 2x2 block, so every
         /// screen pixel counts, unlike one blit straight down, which samples a few per output pixel.
+        /// The first blit also applies the crop UV scale/offset.
         /// </summary>
-        private void BlitAveraged(Texture source, int width, int height)
+        private void BlitAveraged(Texture source, int width, int height, Vector2 cropScale, Vector2 cropOffset)
         {
             RenderTexture half = null;
+            bool first = true;
             while (width / 2 >= targetWidth || height / 2 >= targetHeight)
             {
                 if (width / 2 >= targetWidth)
@@ -184,28 +182,39 @@ namespace SilksongRL
 
                 RenderTexture next = RenderTexture.GetTemporary(width, height, 0, RenderTextureFormat.ARGB32);
                 next.filterMode = FilterMode.Bilinear;
-                Graphics.Blit(source, next);
+                if (first)
+                {
+                    Graphics.Blit(source, next, cropScale, cropOffset);
+                    first = false;
+                }
+                else
+                {
+                    Graphics.Blit(source, next);
+                }
                 if (half != null)
                     RenderTexture.ReleaseTemporary(half);
                 source = half = next;
             }
 
-            Graphics.Blit(source, downsizeRenderTexture);
+            if (first)
+                Graphics.Blit(source, downsizeRenderTexture, cropScale, cropOffset);
+            else
+                Graphics.Blit(source, downsizeRenderTexture);
             if (half != null)
                 RenderTexture.ReleaseTemporary(half);
         }
 
         private float[] ToGreyscaleArray(Texture2D texture)
         {
-            Color[] pixels = texture.GetPixels();
-            float[] greyscale = new float[pixels.Length];
+            var raw = texture.GetRawTextureData<byte>();
+            int count = targetWidth * targetHeight;
 
-            for (int i = 0; i < pixels.Length; i++)
+            for (int i = 0, b = 0; i < count; i++, b += 3)
             {
-                greyscale[i] = pixels[i].r * LUM_R + pixels[i].g * LUM_G + pixels[i].b * LUM_B;
+                greyscaleBuffer[i] = raw[b] * LUM_R + raw[b + 1] * LUM_G + raw[b + 2] * LUM_B;
             }
 
-            return greyscale;
+            return greyscaleBuffer;
         }
 
         public (int width, int height) GetCroppedDimensions()

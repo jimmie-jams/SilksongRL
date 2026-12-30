@@ -370,8 +370,9 @@ def _launch_via_proton(install: GameInstall, game_args: List[str],
     env["STEAM_COMPAT_APP_ID"] = STEAM_APP_ID
     _add_doorstop_dll_override(env)
     # No vsync, a frame cap instead. With the screens asleep Xwayland paces vsynced frames at
-    # about 1 fps, which slows the game itself down.
-    env.setdefault("DXVK_CONFIG", "dxgi.syncInterval = 0; dxgi.maxFrameRate = 60")
+    # about 1 fps, which slows the game itself down. 120 rather than 60: inputs and the screen are
+    # read once per rendered frame, so at 5x a 60 cap leaves only 1.6 frames per step.
+    env.setdefault("DXVK_CONFIG", "dxgi.syncInterval = 0; dxgi.maxFrameRate = 120")
 
     ensure_steam_appid_file(install)
 

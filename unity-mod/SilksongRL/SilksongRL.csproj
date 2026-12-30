@@ -142,7 +142,6 @@
     <Compile Include="Vision\ScreenCapture.cs" />
     <Compile Include="Vision\ScreenCaptureOld.cs" />
     <Compile Include="Vision\ScreenCaptureTest.cs" />
-    <Compile Include="Vision\ScreenCaptureUpdater.cs" />
     <Compile Include="SocketClient.cs" />
     <Compile Include="TrainingEpisodeManager.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

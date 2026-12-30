@@ -77,7 +77,7 @@ namespace SilksongRL
         private const int IdleFrameMs = 50;
 
         // Per-episode step accounting, logged when the episode ends
-        private int stepsDue, transitionsSent, stepsTimed;
+        private int stepsDue, transitionsSent, stepsTimed, framesRendered;
         private double stepMsTotal;
         private float pausedReal;
         private float episodeStartReal, episodeStartGame, resetStartReal = -1f;
@@ -178,19 +178,6 @@ namespace SilksongRL
                 return;
             }
 
-            // Initialize screen capture updater for encounters that see the screen
-            // This isn't done in Awake because main camera isn't available yet
-            if (currentEncounter.GetObservationType() != ObservationType.Vector)
-            {
-                var screenCapture = currentEncounter.GetScreenCapture();
-                if (screenCapture != null)
-                {
-                    var updater = gameObject.AddComponent<ScreenCaptureUpdater>();
-                    updater.Initialize(screenCapture);
-                    StaticLogger.LogInfo("[RL] Screen capture updater initialized for visual observation");
-                }
-            }
-            
             SetUpSaveStateResets();
 
             episodeManager = new TrainingEpisodeManager(currentEncounter, encounterSaveState, configGameSpeed.Value);
@@ -266,6 +253,7 @@ namespace SilksongRL
 
         private void OnDestroy()
         {
+            currentEncounter?.GetScreenCapture()?.Dispose();
             client?.Disconnect();
             StaticLogger.LogInfo("[RL] Client disconnected");
         }
@@ -337,6 +325,12 @@ namespace SilksongRL
                 System.Threading.Thread.Sleep(IdleFrameMs);
             }
 
+            // Inputs are read and the screen captured once per rendered frame, so fewer than one
+            // frame per step means steps share them. Counted while the fight runs.
+            if (isAgentControlEnabled && serverPause == null &&
+                episodeManager?.CurrentState == TrainingEpisodeManager.EpisodeState.Training)
+                framesRendered++;
+
             // Toggle the screen capture test tool (and log resolution diagnostics) when pressing L
             if (Input.GetKeyDown(KeyCode.L))
             {
@@ -407,17 +401,22 @@ namespace SilksongRL
             // (Boss is null, so UpdateEpisodeState reports BossDead) and resets us into the fight,
             // but nothing has been stepped yet. Without this guard the flag would survive the reset
             // and mark the first real transition of the run done=true with a boss-kill reward.
-            if (hasPreviousStep &&
-                previousState == TrainingEpisodeManager.EpisodeState.Training && 
-                (episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.HeroDead || 
+            bool episodeEnded = previousState == TrainingEpisodeManager.EpisodeState.Training &&
+                (episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.HeroDead ||
                  episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.BossDead ||
-                 episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.HeroStuck))
+                 episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.HeroStuck);
+            bool bossDied = episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.BossDead;
+            if (episodeEnded && hasPreviousStep)
             {
                 pendingDoneTransition = true;
                 // HeroDead or HeroStuck = hero died (0), BossDead = boss died (1)
-                whoDied = (episodeManager.CurrentState == TrainingEpisodeManager.EpisodeState.BossDead) ? 1 : 0;
+                whoDied = bossDied ? 1 : 0;
                 StaticLogger.LogInfo($"[RL] Episode ended - will store final transition with done=true");
-                RecordEpisodeEnd();
+            }
+            // Eval has no previous step to store, but its episodes are logged all the same
+            if (episodeEnded && hasActed)
+            {
+                RecordEpisodeEnd(bossDied);
             }
 
             // A win. Starting outside the arena also reads as BossDead, but before any action.
@@ -479,6 +478,8 @@ namespace SilksongRL
                     return;
                 }
                 
+                // Read the latest pre-UI frame on the main thread right before packing the observation
+                currentEncounter.GetScreenCapture()?.UpdateCache();
                 float[] currentObservations = currentEncounter.ExtractObservationArray(Hero, Boss);
 
                 // In training, this step also ends the transition the last action led to, and
@@ -540,18 +541,21 @@ namespace SilksongRL
         /// how many steps the episode got, then starts counting the next one. Paused is real time
         /// spent waiting on late steps.
         /// </summary>
-        private void RecordEpisodeEnd()
+        private void RecordEpisodeEnd(bool bossDied)
         {
             float fightReal = Time.realtimeSinceStartup - episodeStartReal;
             float fightGame = Time.fixedTime - episodeStartGame;
             episodeEndBossHp = Boss != null ? Boss.hp : 0;
             episodeEndSeconds = fightGame;
             StaticLogger.LogInfo(
-                $"[RL] Episode stats: {fightGame:F1}s game, {fightReal:F1}s real ({pausedReal:F1}s paused), " +
+                $"[RL] Episode stats: {(bossDied ? "won" : "lost")}, boss HP {episodeEndBossHp}, " +
+                $"{fightGame:F1}s game, {fightReal:F1}s real ({pausedReal:F1}s paused), " +
                 $"{stepsDue} steps, {transitionsSent} transitions sent, " +
-                $"{(stepsTimed > 0 ? stepMsTotal / stepsTimed : 0):F0} ms per step");
+                $"{(stepsTimed > 0 ? stepMsTotal / stepsTimed : 0):F0} ms per step, " +
+                $"{(stepsDue > 0 ? (float)framesRendered / stepsDue : 0):F1} frames per step " +
+                $"({framesRendered / Mathf.Max(fightReal - pausedReal, 0.001f):F0} fps)");
 
-            stepsDue = transitionsSent = stepsTimed = 0;
+            stepsDue = transitionsSent = stepsTimed = framesRendered = 0;
             stepMsTotal = 0;
             pausedReal = 0;
             resetStartReal = Time.realtimeSinceStartup;
