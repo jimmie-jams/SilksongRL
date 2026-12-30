@@ -25,7 +25,7 @@ namespace SilksongRL
     {
         private ScreenCapture screenCapture;
         private Texture2D displayTexture;
-        public static bool ShowPreview { get; private set; }
+        public static bool ShowPreview { get; internal set; }
         private bool cropAdjustMode = false;
         private int captureCount = 0;
 

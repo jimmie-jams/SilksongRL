@@ -8,7 +8,7 @@ namespace SilksongRL
     /// <summary>
     /// A boss health bar along the bottom of the screen: the boss's name over a red bar. Recent hits
     /// show as a pale chunk that drains away once they stop, with the damage they did on the right.
-    /// Drawn in OnGUI, after the screen capture is taken, so the agent never sees it.
+    /// Drawn in OnGUI, after the screen capture is taken, so the agent never sees it. H shows or hides it.
     /// </summary>
     public class BossHealthBar : MonoBehaviour
     {
@@ -27,6 +27,8 @@ namespace SilksongRL
         private static readonly Color TrailColor = new Color32(212, 168, 74, 255);
         private static readonly Color TextColor = new Color32(232, 226, 212, 255);
 
+        public bool Visible = true;
+
         private string title;
         private HealthManager boss;
         private int hp, damage;
@@ -42,6 +44,9 @@ namespace SilksongRL
 
         private void Update()
         {
+            if (Input.GetKeyDown(KeyCode.H))
+                Visible = !Visible;
+
             HealthManager current = RLManager.Boss;
             if (current == null)
             {
@@ -79,7 +84,7 @@ namespace SilksongRL
         private void OnGUI()
         {
             float maxHp = RLManager.BossMaxHP;
-            if (boss == null || !boss.gameObject.activeInHierarchy || maxHp <= 0f || trailHp <= 0f
+            if (!Visible || boss == null || !boss.gameObject.activeInHierarchy || maxHp <= 0f || trailHp <= 0f
                 || Event.current.type != EventType.Repaint)
                 return;
 

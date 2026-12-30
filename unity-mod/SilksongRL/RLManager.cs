@@ -60,6 +60,7 @@ namespace SilksongRL
         private bool hasPreviousStep = false;
         private bool pendingDoneTransition = false; // Set when episode ends, cleared after storing final transition
         private int whoDied = -1; // 0: Hornet, 1: Boss (same use as above ^^^)
+        private bool showAgentView;
 
         private bool isProcessingStep = false;
 
@@ -142,10 +143,22 @@ namespace SilksongRL
                     "The agent never sees them: they are drawn after the screen capture.").Value)
                 gameObject.AddComponent<ActionOverlay>();
 
-            if (Config.Bind("Display", "ShowBossHealth", true,
-                    "If true, show the boss's health as a bar along the bottom of the screen. " +
-                    "The agent never sees it: it is drawn after the screen capture.").Value)
-                gameObject.AddComponent<BossHealthBar>().Initialize(configTargetBoss.Value);
+            var healthBar = gameObject.AddComponent<BossHealthBar>();
+            healthBar.Initialize(configTargetBoss.Value);
+            healthBar.Visible = Config.Bind("Display", "ShowBossHealth", true,
+                "If true, the boss's health starts shown as a bar along the bottom of the screen. H shows or hides it. " +
+                "The agent never sees it: it is drawn after the screen capture.").Value;
+
+            if (Config.Bind("Display", "ShowFightCount", true,
+                    "If true, show kills and deaths under Hornet's health: FightCountKills and FightCountDeaths " +
+                    "plus those since the game started. The agent never sees them: they are drawn after the screen capture.").Value)
+                gameObject.AddComponent<FightCounter>().Initialize(
+                    Config.Bind("Display", "FightCountKills", 0, "Kills the counter starts from, e.g. a checkpoint's training total.").Value,
+                    Config.Bind("Display", "FightCountDeaths", 0, "Deaths the counter starts from.").Value);
+
+            showAgentView = Config.Bind("Display", "ShowAgentView", false,
+                "If true, open the preview of what the agent sees (top right) when the agent takes control, " +
+                "as pressing L then F9 does.").Value;
 
             stepInterval = configStepInterval.Value;
             isInEval = configEvalMode.Value;
@@ -418,6 +431,7 @@ namespace SilksongRL
             if (episodeEnded && hasActed)
             {
                 RecordEpisodeEnd(bossDied);
+                FightCounter.Record(episodeManager.CurrentState);
             }
 
             // A win. Starting outside the arena also reads as BossDead, but before any action.
@@ -637,6 +651,11 @@ namespace SilksongRL
             isArmed = false;
             isAgentControlEnabled = true;
             StartEpisodeClock();
+            if (showAgentView && GetComponent<ScreenCaptureTest>() == null)
+            {
+                gameObject.AddComponent<ScreenCaptureTest>().Initialize(currentEncounter?.GetScreenCapture());
+                ScreenCaptureTest.ShowPreview = true;
+            }
             StaticLogger.LogInfo(Boss == null
                 ? "[RL] Agent control enabled. Not in the arena yet, so the first reset loads the encounter."
                 : "[RL] Agent control enabled.");

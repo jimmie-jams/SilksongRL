@@ -125,6 +125,7 @@
     <Compile Include="ActionManager.cs" />
     <Compile Include="ActionOverlay.cs" />
     <Compile Include="BossHealthBar.cs" />
+    <Compile Include="FightCounter.cs" />
     <Compile Include="Encounters\BossStateLogger.cs" />
     <Compile Include="Encounters\IBossEncounter.cs" />
     <Compile Include="Encounters\KarmelitaEncounter.cs" />
