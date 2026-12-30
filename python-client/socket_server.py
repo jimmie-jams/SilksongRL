@@ -40,6 +40,15 @@ class RLSocketServer:
         self.model_lock = threading.Lock()
         # A connection is a game as far as training goes. One that reconnects gets a new id.
         self._client_ids = itertools.count(1)
+        # Connections that have initialized, so the launcher can tell when a game it started is up
+        self._initialized_clients = set()
+        self._initialized_lock = threading.Lock()
+
+    @property
+    def games_initialized(self) -> int:
+        """Connections that have initialized since the server started. A game that reconnects counts again."""
+        with self._initialized_lock:
+            return len(self._initialized_clients)
 
     def start(self, ready_event=None):
         """
@@ -161,6 +170,9 @@ class RLSocketServer:
             'checkpoint_loaded': init_response["checkpoint_loaded"]
         }
         self.send_json(conn, MessageType.INIT_RESPONSE, response)
+        if init_response["initialized"]:
+            with self._initialized_lock:
+                self._initialized_clients.add(client_id)
 
     def handle_step(self, conn: socket.socket, client_id: int, payload: bytes):
         flags, reward, boss_hp, episode_seconds = STEP_HEADER.unpack_from(payload)

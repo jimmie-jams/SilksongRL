@@ -98,6 +98,17 @@ prefix has exited), so game 1 uses your usual prefix and every other game gets i
 while no game is running. Delete an instance's folder to reset it. Each game logs to
 `python-client/instances/<n>/game.log`.
 
+On Windows there are no prefixes. Silksong closes if another copy is already running, because its
+`boot.config` (in `Hollow Knight Silksong_Data`) has a `single-instance=` line. The launcher takes that
+line out while games 2 and up start, and puts it back once they are running. Unity only reads the file
+as a game starts, so the running games are unaffected. If the launcher is killed in between, it puts
+the file back the next time it runs. The original is kept next to it as
+`boot.config.silksongrl-backup`.
+
+On Windows BepInEx cannot feed its log into the game's, so the mod's lines are not in `game.log`. They
+are in `BepInEx/LogOutput.log` in the game folder, with `LogOutput.log.1`, `.2` and so on for games
+started while another was running.
+
 All the games train the one model. Each update waits until every connected game has 2048 new
 steps; a game that gets there first keeps playing, and its extra steps go into the next update.
 Once a game has 4096 steps waiting, the update goes ahead without the games that are still short, so
@@ -213,6 +224,6 @@ leaves the rest of the file, comments included, alone.
 
 - To play, the agent relies on key presses. This means that if you don't have the default key bindings, it will be pressing the wrong buttons.
 
-- To work out a boss's attacks (for a new encounter, say), set `LogBossStates = true` under `[Debug]` in `BepInEx/config/silksongrl.cfg`. Every state change of the boss's PlayMaker FSMs, and every animation it plays, then goes to the game's log (`python-client/instances/<n>/game.log`) as `[BossStates]` lines, with the boss's HP and how long each state lasted. Play the fight yourself with the agent off (P) and DebugMod's invincibility on to see every phase.
+- To work out a boss's attacks (for a new encounter, say), set `LogBossStates = true` under `[Debug]` in `BepInEx/config/silksongrl.cfg`. Every state change of the boss's PlayMaker FSMs, and every animation it plays, then goes to the game's log (`python-client/instances/<n>/game.log`, or `BepInEx/LogOutput.log` on Windows) as `[BossStates]` lines, with the boss's HP and how long each state lasted. Play the fight yourself with the agent off (P) and DebugMod's invincibility on to see every phase.
 
 - For encounters that have a visual observation, your resolution and video settings matter. On a different aspect ratio or with more/less particles, shadows etc. the agent's input will not be the same. I'm not quite sure how catastrophic this would be for performance but it will most definitely have an effect. 

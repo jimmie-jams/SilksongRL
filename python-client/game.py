@@ -194,6 +194,11 @@ class GameInstall:
         matches = list(self.bepinex_dir.glob("plugins/**/SilksongRL.dll"))
         return matches[0] if matches else None
 
+    @property
+    def boot_config(self) -> Path:
+        """Unity's startup settings, which it reads once as the game starts."""
+        return self.game_dir / f"{self.windows_exe.stem}_Data" / "boot.config"
+
     def default_launch_mode(self) -> str:
         """Proton on Linux, the exe on Windows. Raises rather than guessing wrong silently."""
         if self.needs_proton:
@@ -289,6 +294,72 @@ def ensure_steam_appid_file(install: GameInstall) -> bool:
     print(f"[Game] Created {marker} so the game does not relaunch itself through Steam. "
           "Delete it to restore the default behaviour.")
     return True
+
+
+# --------------------------------------------------------------------------------------
+# Several copies at once on Windows
+# --------------------------------------------------------------------------------------
+#
+# Silksong is built with Unity's "force single instance" on: boot.config has a single-instance line,
+# and a copy started while another runs just closes. Under Proton each game's own prefix hides the
+# others, so this is only in the way on Windows. Unity reads boot.config once, as the game starts, so
+# the line only has to be gone while games 2 and up start. The original is kept next to it until it
+# is back, so a launcher killed in between puts it back on its next run.
+
+SINGLE_INSTANCE_KEY = b"single-instance"
+
+
+def _boot_config_backup(install: GameInstall) -> Path:
+    return install.boot_config.with_name(install.boot_config.name + ".silksongrl-backup")
+
+
+def _without_single_instance(data: bytes) -> bytes:
+    """boot.config without its single-instance line, every other byte as it was."""
+    return b"".join(line for line in data.splitlines(keepends=True)
+                    if line.split(b"=", 1)[0].strip() != SINGLE_INSTANCE_KEY)
+
+
+def allow_multiple_instances(install: GameInstall) -> bool:
+    """Take the single-instance line out of boot.config, keeping the original. False on failure."""
+    boot = install.boot_config
+    backup = _boot_config_backup(install)
+    try:
+        original = boot.read_bytes()
+    except OSError as e:
+        print(f"[Game] Could not read {boot}: {e}. Games after the first may close straight away.")
+        return False
+    patched = _without_single_instance(original)
+    if patched == original:
+        return True  # nothing to take out
+    try:
+        # The original goes first, so that it survives anything that happens after
+        backup.write_bytes(original)
+        boot.write_bytes(patched)
+    except OSError as e:
+        print(f"[Game] Could not edit {boot}: {e}. Games after the first will close straight away.")
+        return False
+    print(f"[Game] Took single-instance out of {boot} while the games start, so more than one copy can run")
+    return True
+
+
+def restore_single_instance(install: GameInstall) -> None:
+    """Put boot.config back as allow_multiple_instances found it. Does nothing if it was never changed."""
+    boot = install.boot_config
+    backup = _boot_config_backup(install)
+    if not backup.is_file():
+        return
+    try:
+        original = backup.read_bytes()
+        current = boot.read_bytes() if boot.is_file() else None
+        # Anything else means it has been rewritten since (a game update, Steam verifying the files),
+        # and the new file is the one to keep
+        if current == _without_single_instance(original):
+            boot.write_bytes(original)
+            print(f"[Game] Restored {boot}")
+        backup.unlink()
+    except OSError as e:
+        print(f"[Game] Could not restore {boot}: {e}. Copy {backup} over it, or have Steam verify the "
+              "game's files.")
 
 
 def _launch_direct(install: GameInstall, game_args: List[str]) -> GameProcess:
