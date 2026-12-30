@@ -2,9 +2,10 @@
 
 Reinforcement learning system for training AI agents to play Hollow Knight: Silksong boss encounters.
 
-<!-- TODO: paste Karmelita win clip GitHub video URL on its own line below -->
-
 ## Encounters
+
+https://github.com/user-attachments/assets/27f0056e-22be-48bb-b993-6b99bd37e6fb
+
 
 - ✅ [**Lace 1**](docs/encounters/lace_1.md) 
 - ✅ [**Lace 2**](docs/encounters/lace_2.md)
